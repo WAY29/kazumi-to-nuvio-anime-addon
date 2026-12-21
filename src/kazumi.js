@@ -6,6 +6,7 @@ const MEDIA = /^https?:\/\/[^/?#@\s\\]+\/[^?#\s\\]*\.(m3u8|mp4)(?:[?#][^\s]*)?$/
 const ALIASES = {
   '咒术回战 怀玉･玉折 / 涩谷事变': '咒术回战 第二季',
   '灵能百分百 第二季': '灵能百分百II',
+  '学生会也有洞！': '脑洞学生会',
 };
 
 function lookup(tmdbId, type, season, episode) {
@@ -22,7 +23,7 @@ function lookup(tmdbId, type, season, episode) {
   if (!title) return;
   const base = !movie && TITLES[`${id}:1`]?.[1];
   const keyword = base && title.startsWith(base) ? base : title;
-  return { title, movie, number, local: number - start + 1, keyword: keyword.replace(/[。！？.!?]+$/, '') || title };
+  return { title, movie, season, number, local: number - start + 1, keyword: keyword.replace(/[。！？.!?]+$/, '') || title };
 }
 
 function normalize(title) {
@@ -96,6 +97,7 @@ async function apiLinks(rule, target, headers) {
 function parseRoads(detail, rule, target, headers) {
   const roads = String(at(detail, rule.roads) || '').split(rule.roadSeparator);
   const groups = String(at(detail, rule.episodes) || '').split(rule.roadSeparator);
+  const language = at(detail, rule.episodes.slice(0, -1))?.vod_lang;
   const links = [];
   groups.forEach((group, index) => {
     const entries = [];
@@ -107,15 +109,58 @@ function parseRoads(detail, rule, target, headers) {
       if (url) entries.push({ label, url });
     }
     const entry = selectEpisode(entries, target);
-    if (entry && MEDIA.test(entry.url)) links.push({ ...entry, road: roads[index] || `线路 ${index + 1}`, headers });
+    if (entry && MEDIA.test(entry.url)) links.push({ ...entry, road: roads[index] || `线路 ${index + 1}`, language, headers });
   });
   return links;
 }
 
 // Only follow detail and episode paths on the rule's own site.
 function siteLink(rule, href) {
-  if (!href || !/^\/(?!\/)/.test(href) || /[\\\s]/.test(href)) return;
-  return rule.baseURL.replace(/\/$/, '') + href;
+  if (!href || /[\\\s]/.test(href)) return;
+  const origin = rule.baseURL.replace(/\/$/, '');
+  if (/^\/(?!\/)/.test(href)) return origin + href;
+  // AGE returns absolute HTTP links to its own HTTPS site.
+  const url = href.replace(/^http:/, 'https:');
+  if (url.startsWith(origin + '/')) return url;
+}
+
+async function playerLink(rule, page, headers) {
+  const html = await (await request(page.url, headers)).text();
+  let referer = page.url;
+  let url;
+  if (rule.name === 'Fantuan') {
+    const video = /\bconst\s+videoUrl\s*=\s*("(?:[^"\\]|\\.)*")\s*;/.exec(html);
+    if (video) url = JSON.parse(video[1]);
+  } else if (rule.name === '7sefun') {
+    const player = /\bplayer_aaaa\s*=\s*(\{.*?\})\s*;?\s*<\/script>/s.exec(html);
+    if (!player) return;
+    const data = JSON.parse(player[1]);
+    url = data.url;
+    if (data.encrypt === 2) url = atob(url);
+    if (data.encrypt === 1 || data.encrypt === 2) url = decodeURIComponent(url);
+  } else {
+    const $ = require('cheerio').load(html);
+    const frame = $(rule.name === 'AGE' ? '#iframeForVideo' : '.p_box iframe').attr('src');
+    referer = rule.name === 'AGE' ? 'https://m3u8.wuzhoupai.com:8443/' : 'https://hhjx.hhplayer.com/';
+    if (!frame?.startsWith(referer)) return;
+    const player = await (await request(frame, { ...headers, Referer: page.url })).text();
+    if (rule.name === 'AGE') {
+      url = /\bvar\s+Vurl\s*=\s*['"]([^'"]+)['"]/.exec(player)?.[1];
+    } else {
+      const config = /window\.__HHJX_BOOTSTRAP__\s*=\s*(\{.*?\})\s*;?\s*<\/script>/s.exec(player);
+      if (!config) return;
+      const { url: source, t, key } = JSON.parse(config[1]);
+      if (!source || !t || !key) return;
+      const response = await fetch(referer + 'api/parse', {
+        method: 'POST', headers: { ...headers, Referer: frame, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: source, t, key, client_fallback: false }),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data?.code === 200) url = data.url?.replace(/^http:\/\/hhjx\.hhplayer\.com\//, referer);
+    }
+  }
+  if (MEDIA.test(url)) return { ...page, url, headers: { ...headers, Referer: rule.referer || referer } };
 }
 
 async function htmlLinks(rule, target, headers) {
@@ -133,30 +178,48 @@ async function htmlLinks(rule, target, headers) {
 
   const detail = load(await (await request(match.url, headers)).text());
   const pages = [];
-  detail(rule.chapterRoads).each((i, node) => {
+  detail(rule.chapterRoads).each((_, node) => {
     const entries = [];
     detail(node).find(rule.chapterResult).each((_, link) => {
       const url = siteLink(rule, detail(link).attr('href'));
       if (url) entries.push({ label: detail(link).text().trim(), url });
     });
     const entry = selectEpisode(entries, target);
-    if (entry) pages.push({ ...entry, road: `线路 ${i + 1}` });
+    if (entry && !pages.some(page => page.url === entry.url)) {
+      pages.push({ ...entry, road: `线路 ${pages.length + 1}` });
+    }
   });
 
   // Native fetch is blocking in QuickJS. Bound the number of player pages per call.
-  const links = [];
-  for (const page of pages.slice(0, 3)) {
+  const links = await Promise.all(pages.slice(0, 3).map(async page => {
     try {
-      const html = await (await request(page.url, headers)).text();
-      const video = /\bconst\s+videoUrl\s*=\s*("(?:[^"\\]|\\.)*")\s*;/.exec(html);
-      if (!video) continue;
-      const url = JSON.parse(video[1]);
-      links.push({ ...page, url, headers: { ...headers, Referer: rule.referer || page.url } });
+      return await playerLink(rule, page, headers);
     } catch (error) {
       console.warn(`[${rule.name}] ${page.road}: ${error.message}`);
     }
+  }));
+  return links.filter(Boolean);
+}
+
+async function streamFor(rule, target, link) {
+  const type = MEDIA.exec(link.url)[1].toLowerCase();
+  try {
+    const info = await inspectMedia(link.url, type, link.headers);
+    const road = ({ chs: '简中字幕', cht: '繁中字幕' })[link.road] || link.road;
+    const episode = target.movie ? '电影' : `S${target.season} E${target.number}`;
+    const title = `${episode} · ${target.title} ${link.label} · ${road}`;
+    const declared = /\b(480|720|1080|1440|2160)p\b/i.exec(link.label);
+    const quality = info.quality || (declared ? `${declared[1]}p (源标注)` : undefined);
+    const heading = [`Kazumi · ${rule.name}`, quality, road].filter(Boolean).join(' | ');
+    const format = [type.toUpperCase(), info.video, info.audio, info.duration].filter(Boolean).join(' | ');
+    return {
+      name: `${heading}\n🎬 ${episode} · ${target.title}\n${format}`,
+      title: `${title}\n${format}`, url: info.url, type, headers: link.headers,
+      quality, size: info.size, language: link.language || undefined,
+    };
+  } catch (error) {
+    console.warn(`[${rule.name}] ${link.road}: ${error.message}`);
   }
-  return links;
 }
 
 async function getStreams(tmdbId, mediaType, season, episode) {
@@ -171,16 +234,9 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       Referer: rule.referer || rule.baseURL.replace(/\/?$/, '/'),
     };
     const links = await (rule.search ? apiLinks : htmlLinks)(rule, target, headers);
-    const streams = [];
-    for (const link of links) {
-      const media = MEDIA.exec(link.url);
-      if (!media || streams.some(stream => stream.url === link.url)) continue;
-      streams.push({
-        name: `Kazumi · ${rule.name}`, title: `${target.title} ${link.label} · ${link.road}`,
-        url: link.url, type: media[1].toLowerCase(), headers: link.headers,
-      });
-    }
-    return streams;
+    const unique = links.filter((link, i) => links.findIndex(other => other.url === link.url) === i);
+    const streams = await Promise.all(unique.slice(0, 4).map(link => streamFor(rule, target, link)));
+    return streams.filter(Boolean);
   } catch (error) {
     console.warn(`[${rule.name}] ${error.message}`);
     return [];
