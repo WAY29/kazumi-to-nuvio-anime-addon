@@ -14,6 +14,8 @@ https://raw.githubusercontent.com/WAY29/kazumi-to-nuvio-anime-addon/main/manifes
 
 `lzizy` · `cyfz` · `giriGiriLove` · `Fantuan` · `7sefun` · `AGE` · `DM84`
 
+`moonci`（仅剧集 MP4） · `mifun` · `zakoway`（cycani 线路）
+
 ## 自动更新
 
 [GitHub Actions](https://github.com/WAY29/kazumi-to-nuvio-anime-addon/actions/workflows/sync.yml) 每 6 小时检查 KazumiRules 和 [BangumiExtLinker](https://github.com/Rhilip/BangumiExtLinker)。有变更且测试通过后自动发布。在 Nuvio 中刷新插件仓库即可更新。

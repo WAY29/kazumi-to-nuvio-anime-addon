@@ -7,6 +7,7 @@ const titlesRepo = `Rhilip/BangumiExtLinker/${revisions.titlesRev}`;
 const domains = {
   lzizy: 'lzizy.net', cyfz: 'cyfz.org', giriGiriLove: 'girigirilove.com', Fantuan: 'acgfta.com',
   '7sefun': '7sefun.top', AGE: 'agedm.io', DM84: 'dm84.top',
+  moonci: 'moonci.com', mifun: 'mifun.org', zakoway: 'zakoway.com',
 };
 
 async function download(path) {
@@ -26,8 +27,10 @@ function jsonPath(path) {
 
 // Translate only the XPath steps used by the reviewed HTML sources.
 function selector(xpath) {
+  xpath = xpath.replace(/^\.\/\//, '//');
   if (!xpath.startsWith('//')) throw new Error(`Unsupported XPath: ${xpath}`);
-  const steps = xpath.slice(2).replace(/\/text\(\)$/, '').split(/(\/\/?)/);
+  // Don't split URL fragments such as '/vodplay/' inside a predicate.
+  const steps = xpath.slice(2).replace(/\/text\(\)$/, '').split(/(\/\/?)(?![^\[\]]*\])/);
   return steps.map(step => {
     if (step === '//') return ' ';
     if (step === '/') return ' > ';
@@ -35,8 +38,8 @@ function selector(xpath) {
     if (tag) return tag[2] ? `${tag[1]}:nth-of-type(${tag[2]})` : tag[1];
     const attr = /^(\w+)\[@(class|id)=['"]([\w-]+)['"]\]$/.exec(step);
     if (attr) return `${attr[1]}[${attr[2]}="${attr[3]}"]`;
-    const contains = /^(\w+)\[contains\(@class,\s*['"]([\w-]+)['"]\)\]$/.exec(step);
-    if (contains) return `${contains[1]}[class*="${contains[2]}"]`;
+    const contains = /^(\w+|\*)\[contains\(@(class|href),\s*['"]([\w/-]+)['"]\)\]$/.exec(step);
+    if (contains) return `${contains[1]}[${contains[2]}*="${contains[3]}"]`;
     throw new Error(`Unsupported XPath: ${xpath}`);
   }).join('');
 }
@@ -47,8 +50,18 @@ function convert(rule) {
   if (rule.antiCrawlerConfig?.enabled || rule.usePost) {
     throw new Error(`${name}: unsupported site requirements`);
   }
+  // The offline index already supplies the Bangumi subject id and local episode.
+  if (name === 'zakoway') {
+    if (baseURL !== 'https://zakoway.com' || chapter?.episodePage?.url !== `${baseURL}/subject/@source` ||
+        chapter.episodePage.query?.ep !== '@episodeUrl') {
+      throw new Error('zakoway: unknown episode page template');
+    }
+    return { ...common, episodePage: chapter.episodePage.url };
+  }
   // Upstream JSON is data, not code. A change of destination needs review.
-  const endpoints = rule.searchMode === 'api' ? [search.request.url, chapter.request.url] : [rule.searchURL];
+  const endpoints = [rule.searchMode === 'api' ? search.request.url : rule.searchURL];
+  if (rule.chapterMode === 'api') endpoints.push(chapter.request.url);
+  if (search?.sourceTemplate) endpoints.push(search.sourceTemplate);
   for (const endpoint of [baseURL, ...endpoints]) {
     const url = new URL(endpoint);
     const domain = domains[name];
@@ -57,23 +70,35 @@ function convert(rule) {
       throw new Error(`${name}: unapproved endpoint ${endpoint}`);
     }
   }
-  if ((rule.searchMode ?? 'xpath') === 'xpath' && (rule.chapterMode ?? 'xpath') === 'xpath') {
+  if (rule.searchMode === 'api' && search.request.method === 'GET') {
+    Object.assign(common, {
+      search: search.request, list: jsonPath(search.listPath),
+      title: jsonPath(search.namePath), id: jsonPath(search.sourcePath),
+    });
+  } else if ((rule.searchMode ?? 'xpath') === 'xpath') {
+    Object.assign(common, {
+      searchURL: rule.searchURL, searchList: selector(rule.searchList),
+      searchName: selector(rule.searchName), searchResult: selector(rule.searchResult),
+    });
+  } else {
+    throw new Error(`${name}: unsupported search mode`);
+  }
+  if ((rule.chapterMode ?? 'xpath') === 'xpath') {
+    if (common.search && !search.sourceTemplate?.includes('@source')) throw new Error(`${name}: missing detail URL`);
     // DM84's final union branch already includes all anchors in the other branches.
     const chapters = name === 'DM84' && rule.chapterResult.endsWith('| //li/a') ? '//li/a' : rule.chapterResult;
     return {
-      ...common, searchURL: rule.searchURL, searchList: selector(rule.searchList),
-      searchName: selector(rule.searchName), searchResult: selector(rule.searchResult),
+      ...common, sourceTemplate: search?.sourceTemplate,
       chapterRoads: selector(rule.chapterRoads), chapterResult: selector(chapters),
     };
   }
-  if (rule.searchMode !== 'api' || rule.chapterMode !== 'api' || search.sourceTemplate ||
-      chapter.format !== 'delimited' || search.request.method !== 'GET' || chapter.request.method !== 'GET') {
+  if (!common.search || rule.chapterMode !== 'api' || search.sourceTemplate ||
+      chapter.format !== 'delimited' || chapter.request.method !== 'GET') {
     throw new Error(`${name}: expected GET search and delimited API chapters`);
   }
   // Use the media field itself, not episodePage (a Kazumi WebView wrapper).
   return {
-    ...common, search: search.request, list: jsonPath(search.listPath),
-    title: jsonPath(search.namePath), id: jsonPath(search.sourcePath),
+    ...common,
     detail: chapter.request, roads: jsonPath(chapter.roadNamesPath),
     episodes: jsonPath(chapter.roadEpisodesPath), roadSeparator: chapter.roadSeparator,
     episodeSeparator: chapter.episodeSeparator, fieldSeparator: chapter.fieldSeparator,
@@ -85,14 +110,14 @@ function makeTitles(rows) {
   // Prefer explicit season links to bare TV links (often side stories or OVAs).
   const entries = rows.filter(row => row.tmdb_id && row.name_cn);
   entries.sort((a, b) => Number(b.tmdb_id.includes('/season/')) - Number(a.tmdb_id.includes('/season/')));
-  for (const { tmdb_id, name_cn } of entries) {
+  for (const { tmdb_id, name_cn, bgm_id } of entries) {
     const match = /^(movie|tv)\/(\d+)(?:\/season\/(\d+)(?:\/episode\/(\d+))?)?$/.exec(tmdb_id);
     if (!match || match[3] === '0') continue;
     const [, type, id, season = '1', start = '1'] = match;
     const key = type === 'movie' ? id : `${id}:${season}`;
     const parts = titles[key] ??= {};
     // A second cour can start at e.g. TMDB S1E29 and be numbered from 1 on the site.
-    parts[start] ??= name_cn.trim();
+    parts[start] ??= [name_cn.trim(), Number(bgm_id)];
   }
   if (!Object.keys(titles).length) throw new Error('Empty title index');
   return titles;
@@ -114,10 +139,11 @@ const manifest = {
   name: 'Kazumi 动漫', version: pkg.version, description: '使用 KazumiRules 查找动画剧集和电影的播放源。',
   scrapers: scrapers.map(({ id, rule, version }) => {
     rules[id] = rule;
+    const tvOnly = rule.name === 'moonci';
     return {
       id, name: `Kazumi · ${rule.name}`, description: `${rule.name}（Kazumi 规则 ${version}）`,
-      version: pkg.version, filename: 'providers/kazumi.js', supportedTypes: ['movie', 'tv'],
-      contentLanguage: ['zh'], formats: ['m3u8', 'mp4'], enabled: true,
+      version: pkg.version, filename: 'providers/kazumi.js', supportedTypes: tvOnly ? ['tv'] : ['movie', 'tv'],
+      contentLanguage: ['zh'], formats: tvOnly ? ['mp4'] : ['m3u8', 'mp4'], enabled: true,
     };
   }),
 };

@@ -47,11 +47,12 @@ test('the installable repository points to the current, self-contained script', 
   assert.ok(manifest.name && manifest.version);
   assert.deepEqual(manifest.scrapers.map(s => s.id), [
     'kazumi-lzizy', 'kazumi-cyfz', 'kazumi-girigirilove', 'kazumi-fantuan', 'kazumi-7sefun', 'kazumi-age', 'kazumi-dm84',
+    'kazumi-moonci', 'kazumi-mifun', 'kazumi-zakoway',
   ]);
   for (const scraper of manifest.scrapers) {
     assert.equal(scraper.version, manifest.version);
     assert.equal(scraper.filename, 'providers/kazumi.js');
-    assert.deepEqual(scraper.supportedTypes, ['movie', 'tv']);
+    assert.deepEqual(scraper.supportedTypes, scraper.id === 'kazumi-moonci' ? ['tv'] : ['movie', 'tv']);
   }
   assert.ok(code.includes(readFileSync('src/kazumi.js', 'utf8')), 'run npm run build');
   assert.ok(code.includes(readFileSync('src/media.js', 'utf8')), 'run npm run build');
@@ -241,6 +242,103 @@ test('DM84 passes the player bootstrap to the fixed JSON endpoint', async () => 
   assert.equal(p.calls[4].url.href, 'https://hhjx.hhplayer.com/api/parse');
   assert.deepEqual(JSON.parse(p.calls[4].body), { url: 'player', t: 123, key: 'example', client_fallback: false });
   assert.equal(stream.url, 'https://cdn.example/1.m3u8');
+});
+
+function moonci(result, ...media) {
+  const player = encodeURIComponent('https://next.xifanacg.com/anime/3432/play/203777?source=AL');
+  return provider('moonci', { list: [{ name: '学生会也有洞！', id: 3287 }] },
+    `<div class="hl-play-source"><ul class="hl-plays-list">
+      <li><a href="/ad">第03话</a></li><li><a href="/anime/3287/play/1-3.html">第03话</a></li>
+    </ul></div>`, `<script>var player_aaaa={"encrypt":1,"url":"${player}"}</script>`,
+    { ok: true, episode_id: 203777, anime_id: 3432, ...result }, ...media);
+}
+
+test('Moonci uses the API detail template, scoped episode links and a single guest lookup', async () => {
+  const p = moonci({ candidates: [
+    { source_name: '主线', url: 'https://play.xfvod.pro/03.mp4?expires=1' },
+    { source_name: '备用', url: 'https://dl.playxf.top/03.m3u8' },
+    { source_name: '嵌套页面', url: 'https://cdn.example/play?target=03.mp4' },
+  ] }, new Response(null, { status: 206 }), mp4);
+  const streams = await p.run('283938', 'tv', 1, 3);
+  assert.equal(p.calls[1].url.href, 'https://www.moonci.com/anime/3287.html');
+  assert.equal(p.calls[2].url.pathname, '/anime/3287/play/1-3.html');
+  assert.equal(p.calls[3].url.href, 'https://api.xifanacg.com/functions/v1/issue-web-playback');
+  assert.deepEqual(JSON.parse(p.calls[3].body), { action: 'fallback', episode_id: 203777 });
+  assert.equal(p.calls[4].method, 'HEAD');
+  assert.equal(p.calls.length, 6);
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].url, 'https://play.xfvod.pro/03.mp4?expires=1');
+  assert.equal(streams[0].headers.Referer, 'https://next.xifanacg.com/');
+  assert.match(streams[0].name, /主线/);
+});
+
+test('Moonci skips movies, mismatched IDs and servers ignoring partial requests', async () => {
+  const url = 'https://cdn.example/03.mp4';
+  for (const wrong of [{ episode_id: 2 }, { anime_id: 2 }]) {
+    const p = moonci({ ...wrong, url });
+    assert.deepEqual(await p.run('283938', 'tv', 1, 3), []);
+    assert.equal(p.calls.length, 4);
+  }
+  const p = moonci({ url }, new Response(null, { status: 200 }));
+  assert.deepEqual(await p.run('372058', 'movie'), []);
+  assert.equal(p.calls.length, 0);
+  assert.deepEqual(await p.run('283938', 'tv', 1, 3), []);
+  assert.equal(p.calls.length, 5);
+});
+
+const mifunSearch = '<div class="hl-item-content"><h3 class="hl-item-title"><a href="/voddetail/10/">葬送的芙莉莲</a></h3></div>';
+const mifunRoads = names => names.map((name, i) => `<a class="hl-tabs-btn" alt="${name}"></a>
+  <div class="hl-tabs-box"><div class="hl-list-wrap"><a href="/vodplay/10-${i + 1}-1/">第01集</a></div></div>`).join('');
+
+test('MiFun sends only player-provided parameters, labels roads and verifies extensionless MP4', async () => {
+  const p = provider('mifun', mifunSearch, mifunRoads(['无限云']),
+    '<script>var player_aaaa={"url":"video__ABC123","encrypt":0}</script>',
+    '<script>const Sign = "a+b&c";</script>', { code: 200, url: 'https://cdn.example/stream?ep=1' }, mp4);
+  const [stream] = await p.run('209867', 'tv', 1, 1);
+  assert.equal(p.calls[3].url.href, 'https://data.m3u8.in/player/?url=video__ABC123');
+  assert.equal(p.calls[4].url.host, 'data.m3u8.in');
+  assert.equal(p.calls[4].url.searchParams.get('sign'), 'a+b&c');
+  assert.equal(stream.type, 'mp4');
+  assert.match(stream.name, /无限云/);
+  assert.equal(stream.headers.Referer, 'https://data.m3u8.in/player/');
+});
+
+test('MiFun prioritizes working roads, caps requests and ignores unrecognized player data', async () => {
+  const names = ['极速云', '无限云', '特快云', '柚子云', '非凡云'];
+  const p = provider('mifun', mifunSearch, mifunRoads(names),
+    '<script>var player_aaaa={"url":"https://other.example/abc"}</script>',
+    '<script>var player_aaaa={"url":"video__ABCD"}</script>', '', '<script>unknown()</script>');
+  assert.deepEqual(await p.run('209867', 'tv', 1, 1), []);
+  assert.deepEqual(p.calls.slice(2).map(c => c.url.pathname), ['/vodplay/10-3-1/', '/vodplay/10-2-1/', '/vodplay/10-4-1/', '/player/']);
+});
+
+test('Zakoway uses the offline season ID and local episode without a separate Bangumi lookup', async () => {
+  const p = provider('zakoway', { data: { items: [
+    { name: '葬送的芙莉莲', src: 'https://www.cycani.org/anime/1' },
+    { name: '葬送的芙莉莲 第二季', src: 'https://www.cycani.org/anime/3714' },
+  ] } }, { data: { roads: [{ name: 'CYC_Main', identifier: ['第02集', '第01集'],
+    data: ['https://www.cycani.org/play/3714/2', 'https://www.cycani.org/play/3714/1'] }] } },
+  { data: { playUrl: 'https://cdn.cycstream.com/1.mp3', format: 'mp4', requiresProxy: false } }, mp4);
+  const [stream] = await p.run('209867', 'tv', 1, 29);
+  assert.deepEqual(p.calls.slice(0, 3).map(c => c.url.href), ['search', 'chapters', 'resolve'].map(s => `https://zakoway.com/api/plugin/${s}`));
+  assert.equal(p.calls[0].headers.Referer, 'https://zakoway.com/subject/515759?ep=1');
+  assert.equal(JSON.parse(p.calls[1].body).source, 'https://www.cycani.org/anime/3714');
+  const body = JSON.parse(p.calls[2].body);
+  assert.equal(body.bangumiId, 515759);
+  assert.equal(body.episode, 1);
+  assert.equal(body.pageUrl, 'https://www.cycani.org/play/3714/1');
+  assert.equal(stream.url, 'https://cdn.cycstream.com/1.mp3');
+  assert.equal(stream.type, 'mp4');
+});
+
+test('Zakoway rejects proxy-only links and non-video responses', async () => {
+  for (const requiresProxy of [true, false]) {
+    const p = provider('zakoway', { data: { items: [{ name: '你的名字。', src: 'https://www.cycani.org/anime/28' }] } },
+      { data: { roads: [{ identifier: ['正片'], data: ['https://www.cycani.org/play/28/394'] }] } },
+      { data: { playUrl: 'https://cdn.example/music.mp3', format: 'mp4', requiresProxy } }, 'not a video');
+    assert.deepEqual(await p.run('372058', 'movie'), []);
+    assert.equal(p.calls.length, requiresProxy ? 3 : 4);
+  }
 });
 
 test('unknown or incomplete requests do not send browsing data to any site', async () => {

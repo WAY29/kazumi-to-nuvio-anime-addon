@@ -19,11 +19,11 @@ function lookup(tmdbId, type, season, episode) {
   if (!parts) return;
   const number = movie ? 1 : Number(episode);
   const start = Math.max(...Object.keys(parts).filter(n => n <= number));
-  const title = parts[start];
-  if (!title) return;
-  const base = !movie && TITLES[`${id}:1`]?.[1];
+  if (!parts[start]) return;
+  const [title, bangumiId] = parts[start];
+  const base = !movie && TITLES[`${id}:1`]?.[1]?.[0];
   const keyword = base && title.startsWith(base) ? base : title;
-  return { title, movie, season, number, local: number - start + 1, keyword: keyword.replace(/[。！？.!?]+$/, '') || title };
+  return { title, bangumiId, movie, season, number, local: number - start + 1, keyword: keyword.replace(/[。！？.!?]+$/, '') || title };
 }
 
 function normalize(title) {
@@ -58,6 +58,14 @@ async function request(url, headers) {
   return response;
 }
 
+async function postJson(url, headers, body) {
+  const response = await fetch(url, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 function at(data, path) {
   return path.reduce((value, key) => value?.[key], data);
 }
@@ -87,6 +95,11 @@ async function apiLinks(rule, target, headers) {
     candidates = apiMatches(rule, target, await api(next, target.keyword, headers));
   }
   for (const match of candidates) {
+    if (rule.sourceTemplate) {
+      const href = siteLink(rule, rule.sourceTemplate.replace('@source', encodeURIComponent(match.id)));
+      if (href) return htmlChapters(rule, target, headers, href);
+      continue;
+    }
     const detail = await api(rule.detail, match.id, headers);
     const links = parseRoads(detail, rule, target, headers);
     if (links.length) return links;
@@ -124,20 +137,95 @@ function siteLink(rule, href) {
   if (url.startsWith(origin + '/')) return url;
 }
 
+function macPlayerUrl(html) {
+  const player = /\bplayer_aaaa\s*=\s*(\{.*?\})\s*;?\s*<\/script>/s.exec(html);
+  if (!player) return;
+  const data = JSON.parse(player[1]);
+  let url = data.url;
+  if (data.encrypt === 2) url = atob(url);
+  if (data.encrypt === 1 || data.encrypt === 2) url = decodeURIComponent(url);
+  return url;
+}
+
+async function mifunLink(html, page, headers) {
+  const id = macPlayerUrl(html);
+  if (!/^video__[a-f\d]+$/i.test(id)) return;
+  const player = 'https://data.m3u8.in/player/';
+  const frame = `${player}?url=${encodeURIComponent(id)}`;
+  const config = await (await request(frame, { ...headers, Referer: page.url })).text();
+  const sign = /\bconst\s+Sign\s*=\s*"([^"]+)"/.exec(config)?.[1];
+  if (!sign) return;
+  const apiUrl = `${player}api.php?url=${encodeURIComponent(id)}&sign=${encodeURIComponent(sign)}`;
+  const data = await (await request(apiUrl, { ...headers, Referer: frame })).json();
+  if (Number(data?.code) !== 200 || typeof data.url !== 'string') return;
+  const url = data.url.replace(/^http:\/\/v16\.akamaized\.net\//, 'https://v16.akamaized.net/');
+  if (!url.startsWith('https://')) return;
+  // Some MP4 paths have no file extension; inspectMp4 still requires an ftyp header.
+  return { ...page, url, type: MEDIA.exec(url)?.[1].toLowerCase() || 'mp4', headers: { ...headers, Referer: player } };
+}
+
+async function moonciLinks(page, headers) {
+  const html = await (await request(page.url, headers)).text();
+  const source = /^https:\/\/next\.xifanacg\.com\/anime\/(\d+)\/play\/(\d+)(?:\?|$)/.exec(macPlayerUrl(html));
+  if (!source) return [];
+  // The guest player returns all available roads for an episode in one response.
+  const origin = 'https://next.xifanacg.com';
+  const result = await postJson('https://api.xifanacg.com/functions/v1/issue-web-playback',
+    { ...headers, Origin: origin, Referer: origin + '/' }, { action: 'fallback', episode_id: Number(source[2]) });
+  if (!result?.ok || result.anime_id !== Number(source[1]) || result.episode_id !== Number(source[2])) return [];
+  // The backup HLS playlist passed range checks but repeatedly stalled in a native player.
+  const candidates = result.candidates?.length ? result.candidates : [result];
+  return candidates.filter(item => item?.url?.startsWith('https://') && MEDIA.exec(item.url)?.[1].toLowerCase() === 'mp4').map(item => ({
+    ...page, url: item.url, road: item.source_name || item.source_code || page.road,
+    headers: { ...headers, Referer: /^https:\/\/(?:[\w-]+\.)*(?:moedot\.net|pan\.wo\.cn)\//i.test(item.url)
+      ? 'https://pan.wo.cn/' : origin + '/' },
+  }));
+}
+
+async function zakowayLinks(rule, target, headers) {
+  const { bangumiId, title, local } = target;
+  if (!Number.isSafeInteger(bangumiId) || bangumiId < 1) return [];
+  const referer = `${rule.episodePage.replace('@source', bangumiId)}?ep=${local}`;
+  // Use Zakoway's built-in cycani provider, not a second copy of the existing sources.
+  const plugin = {
+    api: '1', type: 'anime', name: 'cycani', version: '1.0', baseURL: 'https://www.cycani.org/',
+    searchURL: 'https://www.cycani.org/api/videos/search?q=@keyword', referer: 'https://www.cycani.org/',
+  };
+  async function call(method, params) {
+    const response = await postJson(`${rule.baseURL}/api/plugin/${method}`,
+      { ...headers, Origin: rule.baseURL, Referer: referer }, { rule: plugin, title, bangumiId, ...params });
+    return response?.data;
+  }
+  const search = await call('search', { keyword: target.keyword });
+  const items = (search?.items || []).filter(item => typeof item.name === 'string' && item.src?.startsWith(plugin.baseURL + 'anime/'));
+  const [match] = matches(items.map(item => ({ title: item.name, src: item.src })), target);
+  if (!match) return [];
+  const chapters = await call('chapters', { source: match.src });
+  for (const road of (chapters?.roads || []).slice(0, 3)) {
+    if (!Array.isArray(road?.data) || !Array.isArray(road.identifier)) continue;
+    const entries = road.data.map((url, i) => ({ label: String(road.identifier[i] || ''), url }));
+    const entry = selectEpisode(entries, target);
+    if (!entry?.url?.startsWith(plugin.baseURL + 'play/')) continue;
+    const media = await call('resolve', { pageUrl: entry.url, episode: local });
+    if (media?.requiresProxy || !media?.playUrl?.startsWith('https://')) continue;
+    // Some Cycani MP4s use a .mp3 path. The container is checked before returning it.
+    const type = media.format === 'mp4' ? 'mp4' : MEDIA.exec(media.playUrl)?.[1].toLowerCase();
+    if (type) return [{ label: entry.label, url: media.playUrl, type, road: road.name || plugin.name,
+      headers: { ...headers, Referer: plugin.referer } }];
+  }
+  return [];
+}
+
 async function playerLink(rule, page, headers) {
   const html = await (await request(page.url, headers)).text();
+  if (rule.name === 'mifun') return mifunLink(html, page, headers);
   let referer = page.url;
   let url;
   if (rule.name === 'Fantuan') {
     const video = /\bconst\s+videoUrl\s*=\s*("(?:[^"\\]|\\.)*")\s*;/.exec(html);
     if (video) url = JSON.parse(video[1]);
   } else if (rule.name === '7sefun') {
-    const player = /\bplayer_aaaa\s*=\s*(\{.*?\})\s*;?\s*<\/script>/s.exec(html);
-    if (!player) return;
-    const data = JSON.parse(player[1]);
-    url = data.url;
-    if (data.encrypt === 2) url = atob(url);
-    if (data.encrypt === 1 || data.encrypt === 2) url = decodeURIComponent(url);
+    url = macPlayerUrl(html);
   } else {
     const $ = require('cheerio').load(html);
     const frame = $(rule.name === 'AGE' ? '#iframeForVideo' : '.p_box iframe').attr('src');
@@ -151,12 +239,8 @@ async function playerLink(rule, page, headers) {
       if (!config) return;
       const { url: source, t, key } = JSON.parse(config[1]);
       if (!source || !t || !key) return;
-      const response = await fetch(referer + 'api/parse', {
-        method: 'POST', headers: { ...headers, Referer: frame, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: source, t, key, client_fallback: false }),
-      });
-      if (!response.ok) return;
-      const data = await response.json();
+      const data = await postJson(referer + 'api/parse', { ...headers, Referer: frame },
+        { url: source, t, key, client_fallback: false });
       if (data?.code === 200) url = data.url?.replace(/^http:\/\/hhjx\.hhplayer\.com\//, referer);
     }
   }
@@ -175,10 +259,14 @@ async function htmlLinks(rule, target, headers) {
   });
   const [match] = matches(items, target);
   if (!match) return [];
+  return htmlChapters(rule, target, headers, match.url);
+}
 
-  const detail = load(await (await request(match.url, headers)).text());
+async function htmlChapters(rule, target, headers, url) {
+  const detail = require('cheerio').load(await (await request(url, headers)).text());
   const pages = [];
-  detail(rule.chapterRoads).each((_, node) => {
+  const tabs = rule.name === 'mifun' ? detail('a.hl-tabs-btn') : null;
+  detail(rule.chapterRoads).each((index, node) => {
     const entries = [];
     detail(node).find(rule.chapterResult).each((_, link) => {
       const url = siteLink(rule, detail(link).attr('href'));
@@ -186,11 +274,17 @@ async function htmlLinks(rule, target, headers) {
     });
     const entry = selectEpisode(entries, target);
     if (entry && !pages.some(page => page.url === entry.url)) {
-      pages.push({ ...entry, road: `线路 ${pages.length + 1}` });
+      const road = tabs?.eq(index).attr('alt') || `线路 ${pages.length + 1}`;
+      pages.push({ ...entry, road });
     }
   });
 
-  // Native fetch is blocking in QuickJS. Bound the number of player pages per call.
+  if (rule.name === 'moonci') return pages.length ? moonciLinks(pages[0], headers) : [];
+  // MiFun has up to five roads; the working ones aren't always the first three.
+  if (tabs) {
+    const priority = { 特快云: 3, 无限云: 2, 柚子云: 1 };
+    pages.sort((a, b) => (priority[b.road] || 0) - (priority[a.road] || 0));
+  }
   const links = await Promise.all(pages.slice(0, 3).map(async page => {
     try {
       return await playerLink(rule, page, headers);
@@ -202,8 +296,14 @@ async function htmlLinks(rule, target, headers) {
 }
 
 async function streamFor(rule, target, link) {
-  const type = MEDIA.exec(link.url)[1].toLowerCase();
+  const type = link.type || MEDIA.exec(link.url)?.[1].toLowerCase();
+  if (!type) return;
   try {
+    // Some Xifan hosts ignore Range. Check before asking a text-only bridge to read an MP4.
+    if (rule.name === 'moonci') {
+      const head = await fetch(mediaUrl(link.url), { method: 'HEAD', headers: { ...link.headers, Range: 'bytes=0-4095' } });
+      if (head.status !== 206) return;
+    }
     const info = await inspectMedia(link.url, type, link.headers);
     const road = ({ chs: '简中字幕', cht: '繁中字幕' })[link.road] || link.road;
     const episode = target.movie ? '电影' : `S${target.season} E${target.number}`;
@@ -227,13 +327,14 @@ async function getStreams(tmdbId, mediaType, season, episode) {
   const id = String(globalThis.SCRAPER_ID || '').split(':').pop();
   const rule = RULES[id];
   const target = lookup(tmdbId, mediaType, season, episode);
-  if (!rule || !target) return [];
+  if (!rule || !target || (rule.name === 'moonci' && target.movie)) return [];
   try {
     const headers = {
       'User-Agent': rule.userAgent || UA,
       Referer: rule.referer || rule.baseURL.replace(/\/?$/, '/'),
     };
-    const links = await (rule.search ? apiLinks : htmlLinks)(rule, target, headers);
+    const resolve = rule.name === 'zakoway' ? zakowayLinks : rule.search ? apiLinks : htmlLinks;
+    const links = await resolve(rule, target, headers);
     const unique = links.filter((link, i) => links.findIndex(other => other.url === link.url) === i);
     const streams = await Promise.all(unique.slice(0, 4).map(link => streamFor(rule, target, link)));
     return streams.filter(Boolean);
