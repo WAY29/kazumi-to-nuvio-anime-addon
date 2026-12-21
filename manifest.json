@@ -1,0 +1,83 @@
+{
+  "name": "Kazumi 动漫",
+  "version": "1.0.0",
+  "description": "使用 KazumiRules 查找动画剧集和电影的播放源。",
+  "scrapers": [
+    {
+      "id": "kazumi-lzizy",
+      "name": "Kazumi · lzizy",
+      "description": "lzizy（Kazumi 规则 1.0.2）",
+      "version": "1.0.0",
+      "filename": "providers/kazumi.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "zh"
+      ],
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "enabled": true
+    },
+    {
+      "id": "kazumi-cyfz",
+      "name": "Kazumi · cyfz",
+      "description": "cyfz（Kazumi 规则 1.1）",
+      "version": "1.0.0",
+      "filename": "providers/kazumi.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "zh"
+      ],
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "enabled": true
+    },
+    {
+      "id": "kazumi-girigirilove",
+      "name": "Kazumi · giriGiriLove",
+      "description": "giriGiriLove（Kazumi 规则 2.7）",
+      "version": "1.0.0",
+      "filename": "providers/kazumi.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "zh"
+      ],
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "enabled": true
+    },
+    {
+      "id": "kazumi-fantuan",
+      "name": "Kazumi · Fantuan",
+      "description": "Fantuan（Kazumi 规则 3.0）",
+      "version": "1.0.0",
+      "filename": "providers/kazumi.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "zh"
+      ],
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "enabled": true
+    }
+  ]
+}

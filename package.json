@@ -1,0 +1,13 @@
+{
+  "name": "kazumi-to-nuvio-anime-addon",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=22.19" },
+  "devDependencies": {
+    "cheerio": "1.2.0"
+  }
+}
