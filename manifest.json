@@ -1,13 +1,13 @@
 {
   "name": "Kazumi 动漫",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "使用 KazumiRules 查找动画剧集和电影的播放源。",
   "scrapers": [
     {
       "id": "kazumi-lzizy",
       "name": "Kazumi · lzizy",
       "description": "lzizy（Kazumi 规则 1.0.2）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -26,7 +26,7 @@
       "id": "kazumi-cyfz",
       "name": "Kazumi · cyfz",
       "description": "cyfz（Kazumi 规则 1.1）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -45,7 +45,7 @@
       "id": "kazumi-girigirilove",
       "name": "Kazumi · giriGiriLove",
       "description": "giriGiriLove（Kazumi 规则 2.7）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -64,7 +64,7 @@
       "id": "kazumi-fantuan",
       "name": "Kazumi · Fantuan",
       "description": "Fantuan（Kazumi 规则 3.0）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -83,7 +83,7 @@
       "id": "kazumi-7sefun",
       "name": "Kazumi · 7sefun",
       "description": "7sefun（Kazumi 规则 1.3）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -102,7 +102,7 @@
       "id": "kazumi-age",
       "name": "Kazumi · AGE",
       "description": "AGE（Kazumi 规则 1.6）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -121,7 +121,7 @@
       "id": "kazumi-dm84",
       "name": "Kazumi · DM84",
       "description": "DM84（Kazumi 规则 1.5）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -140,7 +140,7 @@
       "id": "kazumi-moonci",
       "name": "Kazumi · moonci",
       "description": "moonci（Kazumi 规则 1.1）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "tv"
@@ -157,7 +157,7 @@
       "id": "kazumi-mifun",
       "name": "Kazumi · mifun",
       "description": "mifun（Kazumi 规则 1.1）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
@@ -176,7 +176,7 @@
       "id": "kazumi-zakoway",
       "name": "Kazumi · zakoway",
       "description": "zakoway（Kazumi 规则 1.2）",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "filename": "providers/kazumi.js",
       "supportedTypes": [
         "movie",
