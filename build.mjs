@@ -47,7 +47,7 @@ function selector(xpath) {
 function convert(rule) {
   const { name, baseURL, referer, userAgent, searchApiConfig: search, chapterApiConfig: chapter } = rule;
   const common = { name, baseURL, referer, userAgent };
-  if (rule.antiCrawlerConfig?.enabled || rule.usePost) {
+  if (rule.usePost) {
     throw new Error(`${name}: unsupported site requirements`);
   }
   // The offline index already supplies the Bangumi subject id and local episode.
@@ -128,13 +128,22 @@ const [index, rows, runtime, media, notice] = await Promise.all([
   readFile('src/kazumi.js', 'utf8'), readFile('src/media.js', 'utf8'), readFile('NOTICE', 'utf8'),
 ]);
 const rules = {};
-const scrapers = await Promise.all(Object.keys(domains).map(async name => {
+const candidates = await Promise.all(Object.keys(domains).map(async name => {
   const entry = index.find(item => item.name === name);
-  if (!entry || entry.antiCrawlerEnabled) throw new Error(`${name}: unavailable in KazumiRules index`);
+  if (!entry || entry.antiCrawlerEnabled) {
+    console.warn(`Skipping ${name}: ${entry ? 'anti-crawler enabled' : 'missing from KazumiRules index'}`);
+    return;
+  }
   const rule = await download(`${rulesRepo}/${name}.json`);
   if (rule.name !== name || rule.version !== entry.version) throw new Error(`${name}: rule/index mismatch`);
+  if (rule.deprecated || rule.antiCrawlerConfig?.enabled) {
+    console.warn(`Skipping ${name}: ${rule.deprecated ? 'deprecated' : 'anti-crawler enabled'}`);
+    return;
+  }
   return { id: `kazumi-${name.toLowerCase()}`, rule: convert(rule), version: rule.version };
 }));
+const scrapers = candidates.filter(Boolean);
+if (!scrapers.length) throw new Error('No supported sources available in KazumiRules');
 const manifest = {
   name: 'Kazumi 动漫', version: pkg.version, description: '使用 KazumiRules 查找动画剧集和电影的播放源。',
   scrapers: scrapers.map(({ id, rule, version }) => {

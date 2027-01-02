@@ -4,8 +4,9 @@ const { test } = require('node:test');
 const { Script } = require('node:vm');
 const manifest = require('../manifest.json');
 
-const code = readFileSync(manifest.scrapers[0].filename, 'utf8');
-const script = new Script(`(function () {\n${code}\n})();`);
+const ids = manifest.scrapers.map(s => s.id);
+const code = readFileSync('providers/kazumi.js', 'utf8');
+const script = new Script(`(function () {\n${code}\nreturn RULES;\n})();`);
 const playlist = '#EXTM3U\n#EXTINF:5,\nfirst.ts\n#EXTINF:1435,\nlast.ts\n#EXT-X-ENDLIST';
 const mp4 = Buffer.from('000000206674797069736f6d', 'hex');
 
@@ -16,6 +17,13 @@ ts.set([0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1], 20);
 ts.set(Buffer.from('00000167640032ac562c', 'hex'), 178);
 ts.set([0x47, 1, 0, 0x11], 188);
 ts.set(Buffer.from('0780227e59a808080a000007d2000177001e306317', 'hex'), 192);
+
+function needs(id) {
+  return { skip: !ids.includes(`kazumi-${id}`) && `${id} not in this build` };
+}
+
+// Keep the shared API and media checks running even when cyfz is unpublished.
+const apiId = ids.includes('kazumi-cyfz') ? 'cyfz' : 'fixture';
 
 // Match Nuvio's module wrapper, repository-prefixed id and JSON result boundary.
 function provider(id, ...responses) {
@@ -36,7 +44,17 @@ function provider(id, ...responses) {
       return typeof data === 'string' || Buffer.isBuffer(data) ? new Response(data) : Response.json(data);
     },
   };
-  script.runInNewContext(context);
+  const rules = script.runInNewContext(context);
+  if (id === 'fixture') {
+    rules['kazumi-fixture'] = {
+      name: 'fixture', baseURL: 'https://example.org',
+      search: { url: 'https://example.org/search', query: { wd: '@keyword' } },
+      list: ['list'], title: ['name'], id: ['id'],
+      detail: { url: 'https://example.org/detail', query: { id: '@source' } },
+      roads: ['data', 'vod_play_from'], episodes: ['data', 'vod_play_url'],
+      roadSeparator: '$$$', episodeSeparator: '#', fieldSeparator: '$',
+    };
+  }
   return {
     calls,
     run: async (...args) => JSON.parse(JSON.stringify(await context.module.exports.getStreams(...args))),
@@ -45,10 +63,13 @@ function provider(id, ...responses) {
 
 test('the installable repository points to the current, self-contained script', () => {
   assert.ok(manifest.name && manifest.version);
-  assert.deepEqual(manifest.scrapers.map(s => s.id), [
+  const supported = [
     'kazumi-lzizy', 'kazumi-cyfz', 'kazumi-girigirilove', 'kazumi-fantuan', 'kazumi-7sefun', 'kazumi-age', 'kazumi-dm84',
     'kazumi-moonci', 'kazumi-mifun', 'kazumi-zakoway',
-  ]);
+  ];
+  assert.ok(ids.length > 0);
+  assert.deepEqual(ids, supported.filter(id => ids.includes(id)));
+  assert.deepEqual(ids, Object.keys(script.runInNewContext({ module: {} })));
   for (const scraper of manifest.scrapers) {
     assert.equal(scraper.version, manifest.version);
     assert.equal(scraper.filename, 'providers/kazumi.js');
@@ -59,7 +80,7 @@ test('the installable repository points to the current, self-contained script', 
   assert.ok(Buffer.byteLength(code) < 5 * 1024 * 1024);
 });
 
-test('film search ignores commentary, keeps signed queries and skips player pages and duplicates', async () => {
+test('film search ignores commentary, keeps signed queries and skips player pages and duplicates', needs('lzizy'), async () => {
   const media = 'https://cdn.example/movie.m3u8?sig=a$b&lang=ja';
   const p = provider('lzizy', { list: [
     { vod_name: '你的名字。[电影解说]', vod_id: 1 }, { vod_name: '你的名字。', vod_id: 423 },
@@ -80,7 +101,7 @@ test('film search ignores commentary, keeps signed queries and skips player page
   assert.match(streams[0].title, /HD中字 · hls/);
 });
 
-test('TMDB S1E29 selects the second cour, respecting local and absolute numbering per road', async () => {
+test('TMDB S1E29 selects the second cour, respecting local and absolute numbering per road', needs('girigirilove'), async () => {
   const p = provider('girigirilove', { info: { rows: [
     { vod_name: '葬送的芙莉莲', vod_id: 1 }, { vod_name: '葬送的芙莉莲第2季', vod_id: 2 },
   ] } }, { info: {
@@ -96,7 +117,7 @@ test('TMDB S1E29 selects the second cour, respecting local and absolute numberin
 });
 
 test('an empty placeholder allows a verified alias, not the first search result', async () => {
-  const p = provider('cyfz', { list: [
+  const p = provider(apiId, { list: [
     { name: '灵能百分百', id: 1 }, { name: '灵能百分百II', id: 2 }, { name: '灵能百分百 第二季', id: 3 },
   ] }, { data: { vod_play_url: '请反馈$not-a-stream' } }, {
     data: { vod_play_from: 'a', vod_play_url: '第04集$https://cdn.example/four.m3u8' },
@@ -106,7 +127,7 @@ test('an empty placeholder allows a verified alias, not the first search result'
   assert.equal(streams[0].url, 'https://cdn.example/four.m3u8');
 });
 
-test('lzizy checks a second page when the franchise crowds out the requested season', async () => {
+test('lzizy checks a second page when the franchise crowds out the requested season', needs('lzizy'), async () => {
   const p = provider('lzizy', { list: [{ vod_name: '鬼灭之刃', vod_id: 1 }], pagecount: 2 },
     { list: [{ vod_name: '鬼灭之刃 游郭篇', vod_id: 870 }] },
     { list: [{ vod_play_url: '第02集$https://cdn.example/2.m3u8' }] }, playlist, ts);
@@ -116,7 +137,7 @@ test('lzizy checks a second page when the franchise crowds out the requested sea
   assert.equal(streams.length, 1);
 });
 
-test('Fantuan follows site-local paths, tolerates failed roads and never evaluates page code', async () => {
+test('Fantuan follows site-local paths, tolerates failed roads and never evaluates page code', needs('fantuan'), async () => {
   const p = provider('fantuan', `
     <div class="ft-poster"><a href="//other.example/1">鬼灭之刃 游郭篇</a></div>
     <div class="col ft-poster"><a href="/anime/5">鬼灭之刃 游郭篇</a></div>`,
@@ -131,7 +152,7 @@ test('Fantuan follows site-local paths, tolerates failed roads and never evaluat
   assert.equal(streams[0].headers.Referer, 'https://acgfta.com/play/c/2');
 });
 
-test('HLS checks the child playlist and actual media before reporting resolution, codecs and duration', async () => {
+test('HLS checks the child playlist and actual media before reporting resolution, codecs and duration', needs('girigirilove'), async () => {
   const p = provider('girigirilove', { info: { rows: [{ vod_name: '学生会也有洞！', vod_id: 42 }] } },
     { info: { vod_lang: '日语', vod_play_from: 'chs', vod_play_url: '03$https://cdn.example/path/index.m3u8' } },
     '#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1080x608\r\nhls/child.m3u8',
@@ -147,7 +168,7 @@ test('HLS checks the child playlist and actual media before reporting resolution
 });
 
 test('text-only clients retain external audio groups and label playlist quality as declared', async () => {
-  const p = provider('cyfz', { list: [{ name: '葬送的芙莉莲', id: 1 }] },
+  const p = provider(apiId, { list: [{ name: '葬送的芙莉莲', id: 1 }] },
     { data: { vod_play_url: '1$https://cdn.example/master.m3u8' } },
     '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="en"\n#EXT-X-STREAM-INF:RESOLUTION=1280x720,AUDIO="en"\n/child.m3u8',
     playlist, { ok: true, headers: new Headers(), text: async () => ts.toString('utf8') });
@@ -162,7 +183,7 @@ test('an AVC start code split by a TS packet header is still recognized', async 
   split.set([0, 0, 1, 0xe0], 8);
   split.fill(0, 178, 188);
   split.set(Buffer.from('0167640028acd940780227e5c044', 'hex'), 192);
-  const p = provider('cyfz', { list: [{ name: '葬送的芙莉莲', id: 1 }] },
+  const p = provider(apiId, { list: [{ name: '葬送的芙莉莲', id: 1 }] },
     { data: { vod_play_url: '1$https://cdn.example/1.m3u8' } }, playlist, split);
   const [stream] = await p.run('209867', 'tv', 1, 1);
   assert.equal(stream.quality, '1080p');
@@ -170,7 +191,7 @@ test('an AVC start code split by a TS packet header is still recognized', async 
 });
 
 test('TLS failure, a 404 segment and actual PNG bytes only remove the affected roads', async () => {
-  const p = provider('cyfz', { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
+  const p = provider(apiId, { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
     data: { vod_play_url: ['tls.m3u8', 'gone.m3u8', 'png.m3u8', 'ok.mp4'].map(url => `1$https://cdn.example/${url}`).join('$$$') },
   }, new Error('TLS EOF'), playlist, playlist, mp4, new Response('', { status: 404 }), Buffer.from('89504e470d0a1a0a', 'hex'));
   const streams = await p.run('209867', 'tv', 1, 1);
@@ -179,7 +200,7 @@ test('TLS failure, a 404 segment and actual PNG bytes only remove the affected r
 });
 
 test('an untrusted playlist cannot direct segment checks to a local IP', async () => {
-  const p = provider('cyfz', { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
+  const p = provider(apiId, { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
     data: { vod_play_url: '1$https://cdn.example/1.m3u8' },
   }, '#EXTM3U\n#EXTINF:6,\nhttp://127.0.0.1/test.ts');
   assert.deepEqual(await p.run('209867', 'tv', 1, 1), []);
@@ -188,7 +209,7 @@ test('an untrusted playlist cannot direct segment checks to a local IP', async (
 
 const secondDiv = html => `<div></div><div>${html}</div>`;
 
-test('7sefun decodes the selected URL, not url_next, and reads an MP4 track after mdat', async () => {
+test('7sefun decodes the selected URL, not url_next, and reads an MP4 track after mdat', needs('7sefun'), async () => {
   const encoded = btoa(encodeURIComponent('https://cdn.example/media.mp4'));
   const head = Buffer.alloc(32);
   head.set(mp4);
@@ -216,7 +237,7 @@ test('7sefun decodes the selected URL, not url_next, and reads an MP4 track afte
   assert.match(stream.name, /MP4 \| H.264 \| 24 min/);
 });
 
-test('AGE accepts only its own upgraded detail link and the reviewed player host', async () => {
+test('AGE accepts only its own upgraded detail link and the reviewed player host', needs('age'), async () => {
   const search = '<div><div></div><div><h5><a href="http://www.agedm.io/detail/10">脑洞学生会</a></h5></div></div>';
   const roads = ['a', 'b'].map(id => `<div><ul><li><a href="/play/${id}">第03集</a></li></ul></div>`).join('');
   const p = provider('age', secondDiv(`<div><section><div><div><div><div>${search}</div></div></div></div></section></div>`),
@@ -230,7 +251,7 @@ test('AGE accepts only its own upgraded detail link and the reviewed player host
   assert.equal(stream.headers.Referer, 'https://m3u8.wuzhoupai.com:8443/');
 });
 
-test('DM84 passes the player bootstrap to the fixed JSON endpoint', async () => {
+test('DM84 passes the player bootstrap to the fixed JSON endpoint', needs('dm84'), async () => {
   const p = provider('dm84', '<ul class="v_list"><li><a class="title" href="/v/42.html">葬送的芙莉莲</a></li></ul>',
     '<div id="play_list"><ul><li><a href="/p/42-1-2.html">2</a></li><li><a href="/p/42-1-1.html">1</a></li></ul></div>',
     '<div class="p_box"><iframe src="https://hhjx.hhplayer.com/?url=player"></iframe></div>',
@@ -253,7 +274,7 @@ function moonci(result, ...media) {
     { ok: true, episode_id: 203777, anime_id: 3432, ...result }, ...media);
 }
 
-test('Moonci uses the API detail template, scoped episode links and a single guest lookup', async () => {
+test('Moonci uses the API detail template, scoped episode links and a single guest lookup', needs('moonci'), async () => {
   const p = moonci({ candidates: [
     { source_name: '主线', url: 'https://play.xfvod.pro/03.mp4?expires=1' },
     { source_name: '备用', url: 'https://dl.playxf.top/03.m3u8' },
@@ -272,7 +293,7 @@ test('Moonci uses the API detail template, scoped episode links and a single gue
   assert.match(streams[0].name, /主线/);
 });
 
-test('Moonci skips movies, mismatched IDs and servers ignoring partial requests', async () => {
+test('Moonci skips movies, mismatched IDs and servers ignoring partial requests', needs('moonci'), async () => {
   const url = 'https://cdn.example/03.mp4';
   for (const wrong of [{ episode_id: 2 }, { anime_id: 2 }]) {
     const p = moonci({ ...wrong, url });
@@ -290,7 +311,7 @@ const mifunSearch = '<div class="hl-item-content"><h3 class="hl-item-title"><a h
 const mifunRoads = names => names.map((name, i) => `<a class="hl-tabs-btn" alt="${name}"></a>
   <div class="hl-tabs-box"><div class="hl-list-wrap"><a href="/vodplay/10-${i + 1}-1/">第01集</a></div></div>`).join('');
 
-test('MiFun sends only player-provided parameters, labels roads and verifies extensionless MP4', async () => {
+test('MiFun sends only player-provided parameters, labels roads and verifies extensionless MP4', needs('mifun'), async () => {
   const p = provider('mifun', mifunSearch, mifunRoads(['无限云']),
     '<script>var player_aaaa={"url":"video__ABC123","encrypt":0}</script>',
     '<script>const Sign = "a+b&c";</script>', { code: 200, url: 'https://cdn.example/stream?ep=1' }, mp4);
@@ -303,7 +324,7 @@ test('MiFun sends only player-provided parameters, labels roads and verifies ext
   assert.equal(stream.headers.Referer, 'https://data.m3u8.in/player/');
 });
 
-test('MiFun prioritizes working roads, caps requests and ignores unrecognized player data', async () => {
+test('MiFun prioritizes working roads, caps requests and ignores unrecognized player data', needs('mifun'), async () => {
   const names = ['极速云', '无限云', '特快云', '柚子云', '非凡云'];
   const p = provider('mifun', mifunSearch, mifunRoads(names),
     '<script>var player_aaaa={"url":"https://other.example/abc"}</script>',
@@ -312,7 +333,7 @@ test('MiFun prioritizes working roads, caps requests and ignores unrecognized pl
   assert.deepEqual(p.calls.slice(2).map(c => c.url.pathname), ['/vodplay/10-3-1/', '/vodplay/10-2-1/', '/vodplay/10-4-1/', '/player/']);
 });
 
-test('Zakoway uses the offline season ID and local episode without a separate Bangumi lookup', async () => {
+test('Zakoway uses the offline season ID and local episode without a separate Bangumi lookup', needs('zakoway'), async () => {
   const p = provider('zakoway', { data: { items: [
     { name: '葬送的芙莉莲', src: 'https://www.cycani.org/anime/1' },
     { name: '葬送的芙莉莲 第二季', src: 'https://www.cycani.org/anime/3714' },
@@ -331,7 +352,7 @@ test('Zakoway uses the offline season ID and local episode without a separate Ba
   assert.equal(stream.type, 'mp4');
 });
 
-test('Zakoway rejects proxy-only links and non-video responses', async () => {
+test('Zakoway rejects proxy-only links and non-video responses', needs('zakoway'), async () => {
   for (const requiresProxy of [true, false]) {
     const p = provider('zakoway', { data: { items: [{ name: '你的名字。', src: 'https://www.cycani.org/anime/28' }] } },
       { data: { roads: [{ identifier: ['正片'], data: ['https://www.cycani.org/play/28/394'] }] } },
@@ -342,7 +363,7 @@ test('Zakoway rejects proxy-only links and non-video responses', async () => {
 });
 
 test('unknown or incomplete requests do not send browsing data to any site', async () => {
-  const p = provider('lzizy');
+  const p = provider(apiId);
   for (const args of [['603', 'movie'], ['tt22248376', 'tv', 1, 1], ['209867', 'tv', 0, 1],
     ['209867', 'tv', 1], ['209867', 'tv', 10, 1], ['209867', 'invalid', 1, 1]]) {
     assert.deepEqual(await p.run(...args), []);
@@ -351,7 +372,7 @@ test('unknown or incomplete requests do not send browsing data to any site', asy
 });
 
 test('missing episodes, network failures and invalid payloads fail closed', async () => {
-  const p = provider('cyfz', { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
+  const p = provider(apiId, { list: [{ name: '葬送的芙莉莲', id: 1 }] }, {
     data: { vod_play_url: '第03集$https://cdn.example/3.mp4#第01集$https://cdn.example/1.mp4' },
   }, new Error('unreachable'), '<html>not json</html>');
   for (let i = 0; i < 3; i++) assert.deepEqual(await p.run('209867', 'tv', 1, 2), []);

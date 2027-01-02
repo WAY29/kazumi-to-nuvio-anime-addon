@@ -16,6 +16,8 @@ https://raw.githubusercontent.com/WAY29/kazumi-to-nuvio-anime-addon/main/manifes
 
 `moonci`（仅剧集 MP4） · `mifun` · `zakoway`（cycani 线路）
 
+构建时会跳过上游已停用或启用反爬的源，恢复后自动纳入。当前发布的源以 [manifest.json](manifest.json) 为准。
+
 ## 自动更新
 
 [GitHub Actions](https://github.com/WAY29/kazumi-to-nuvio-anime-addon/actions/workflows/sync.yml) 每 6 小时检查 KazumiRules 和 [BangumiExtLinker](https://github.com/Rhilip/BangumiExtLinker)。有变更且测试通过后自动发布。在 Nuvio 中刷新插件仓库即可更新。
